@@ -215,6 +215,17 @@ async function synthesizeBlob(
     SYNTHESIZE_WAITS,
     onWaking,
   );
+  if (res.status === 413) {
+    // Over the server's size or length limit; its detail says which.
+    const detail = await res
+      .json()
+      .then((b) => (typeof b?.detail === "string" ? b.detail : null))
+      .catch(() => null);
+    throw new BackendError(
+      `Too long for the model: ${detail ?? "the limit is 1 minute"}.`,
+      "413",
+    );
+  }
   if (!res.ok) {
     throw new BackendError(
       `backend error ${res.status}: ${await res.text()}`,

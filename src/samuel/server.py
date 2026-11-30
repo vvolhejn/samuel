@@ -95,6 +95,10 @@ _DEFAULT_TTS = "hf:vvolhejn/samuel-tts"
 # Longest text /api/tts takes, and the longest it lets the model talk for.
 TTS_MAX_CHARS = 300
 TTS_MAX_SEC = 20.0
+# Limits on /api/synthesize input, matching the webapp's upload limits
+# (UPLOAD_MAX_BYTES / UPLOAD_MAX_SECONDS in webapp/lib/audio.ts).
+SYNTH_MAX_BYTES = 5 * 1024 * 1024
+SYNTH_MAX_SEC = 60.0
 # Sampling settings the model was evaluated with (see its model card).
 TTS_TEMP = 0.3
 TTS_CFG = 2.0
@@ -601,9 +605,30 @@ def _mimic(audio: np.ndarray) -> dict:
 @app.post("/api/synthesize")
 async def synthesize(request: Request) -> dict:
     _require_model()
-    body = await request.body()
+    too_big = HTTPException(
+        status_code=413,
+        detail=f"audio file larger than {SYNTH_MAX_BYTES // (1024 * 1024)} MB",
+    )
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > SYNTH_MAX_BYTES:
+        raise too_big
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > SYNTH_MAX_BYTES:
+            raise too_big
     if not body:
         raise HTTPException(status_code=400, detail="empty request body")
+    try:
+        info = sf.info(io.BytesIO(body))
+    except Exception as e:  # noqa: BLE001 - malformed uploads
+        raise HTTPException(status_code=400, detail=f"could not decode audio: {e}")
+    # Small tolerance: resampling on the client can add a sample or two.
+    if info.duration > SYNTH_MAX_SEC + 0.05:
+        raise HTTPException(
+            status_code=413,
+            detail=f"audio longer than {SYNTH_MAX_SEC:.0f} seconds",
+        )
     try:
         audio, sr = sf.read(io.BytesIO(body), dtype="float32", always_2d=False)
     except Exception as e:  # noqa: BLE001 - malformed uploads
