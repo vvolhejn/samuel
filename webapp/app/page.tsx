@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   BackendError,
+  decodeUpload,
   fetchDatasetClips,
   fetchHealth,
   waitForHealth,
@@ -58,6 +59,13 @@ const BLUR_MUTE_MS = 60_000;
 /** Nothing ever invalidates the secure-context snapshot. */
 const subscribeNever = () => () => {};
 
+/** The upload button is only offered at /#upload. */
+const subscribeHash = (onChange: () => void) => {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+};
+const uploadHashSnapshot = () => window.location.hash === "#upload";
+
 /** One round trip: what the model heard, and what it said back. Held in memory
  * for the whole session, so cap it — a few seconds of 16 kHz float WAV is
  * ~250 kB per side, and nothing else evicts them. */
@@ -98,10 +106,11 @@ function ttsExampleSnapshot(): string {
 const TTS_MAX_CHARS = 300;
 
 interface Recording {
-  kind: "mic" | "dataset" | "tts";
+  kind: "mic" | "dataset" | "tts" | "upload";
   /** What goes in this utterance's filenames to tell it apart: "clip-3" for
    * the third pre-recorded clip, "tts-" and the start of the text for
-   * text-to-speech, plain "mic" for the mic. */
+   * text-to-speech, "upload-" and the file's name for an upload, plain "mic"
+   * for the mic. */
   label: string;
   /** When the utterance was made — stamped as the mtime on every file for this
    * utterance in a zip, so a downloaded set keeps its wall-clock order after
@@ -252,6 +261,12 @@ export default function Home() {
     () => "",
   );
   const ttsText = ttsTyped ?? ttsExampleLine;
+  const uploadEnabled = useSyncExternalStore(
+    subscribeHash,
+    uploadHashSnapshot,
+    () => false,
+  );
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const ttsBoxRef = useRef<HTMLTextAreaElement>(null);
   /* The text box grows to fit what's typed instead of scrolling inside itself
      (`rows` stays its minimum). Again on resize, since a narrower box wraps
@@ -785,6 +800,29 @@ export default function Home() {
     });
   }, [ttsText, trombone, imitate, ownerRef, onWaking]);
 
+  /** Mimic an uploaded audio file. Too big, too long or unreadable files are
+   * refused here, before anything is sent. */
+  const uploadAudio = useCallback(
+    async (file: File) => {
+      if (ownerRef.current === "model") return;
+      setError(null);
+      let audio: Float32Array;
+      try {
+        audio = await decodeUpload(file);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      setPlayedClip("");
+      const slug = slugify(file.name.replace(/\.[^.]+$/, ""));
+      await imitate("upload", slug ? `upload-${slug}` : "upload", async () => {
+        await trombone.resume(); // we're in a user gesture
+        return synthesizeUtterance(audio, onWaking);
+      });
+    },
+    [trombone, imitate, ownerRef, onWaking],
+  );
+
   /** Start whichever source is selected, from `frac`. */
   const playFrom = useCallback(
     async (which: Source, frac: number) => {
@@ -1153,6 +1191,30 @@ export default function Home() {
                   </button>
                 ))}
               </div>
+
+              {uploadEnabled && (
+                <>
+                  <input
+                    ref={uploadInputRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0];
+                      // Cleared so picking the same file again still fires.
+                      e.currentTarget.value = "";
+                      if (file) void uploadAudio(file);
+                    }}
+                  />
+                  <button
+                    onClick={() => uploadInputRef.current?.click()}
+                    disabled={!notBusy || micOn}
+                    className="rounded-md border border-highlight-300 bg-white px-3 py-1 text-sm font-medium text-highlight-700 hover:bg-highlight-50 disabled:opacity-40 disabled:hover:bg-white"
+                  >
+                    Upload
+                  </button>
+                </>
+              )}
             </div>
           </div>
 

@@ -240,6 +240,44 @@ export function synthesizeUtterance(
   return synthesizeBlob(new Blob([wav], { type: "audio/wav" }), onWaking);
 }
 
+/** Limits on an uploaded file (the #upload input). */
+export const UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
+export const UPLOAD_MAX_SECONDS = 60;
+
+/** Decode an uploaded audio file in the browser — which reads more formats
+ * than the backend's soundfile does (m4a, for one) — to 16 kHz mono, the same
+ * shape as a mic utterance. Throws an Error with a user-facing message if the
+ * file is too big, too long, or not audio the browser can read. */
+export async function decodeUpload(file: File): Promise<Float32Array> {
+  if (file.size > UPLOAD_MAX_BYTES) {
+    throw new Error(
+      `That file is ${(file.size / 1024 / 1024).toFixed(1)} MB; the limit is ${UPLOAD_MAX_BYTES / 1024 / 1024} MB.`,
+    );
+  }
+  const sampleRate = 16000;
+  // decodeAudioData resamples to the context's rate, so this does both.
+  const ctx = new OfflineAudioContext(1, 1, sampleRate);
+  let decoded: AudioBuffer;
+  try {
+    decoded = await ctx.decodeAudioData(await file.arrayBuffer());
+  } catch {
+    throw new Error(`Couldn't read "${file.name}" as audio.`);
+  }
+  if (decoded.duration > UPLOAD_MAX_SECONDS) {
+    throw new Error(
+      `That audio is ${Math.round(decoded.duration)} s long; the limit is 1 minute.`,
+    );
+  }
+  const mono = new Float32Array(decoded.length);
+  for (let c = 0; c < decoded.numberOfChannels; c++) {
+    const channel = decoded.getChannelData(c);
+    for (let i = 0; i < mono.length; i++)
+      mono[i] += channel[i] / decoded.numberOfChannels;
+  }
+  if (mono.length === 0) throw new Error(`"${file.name}" has no audio in it.`);
+  return mono;
+}
+
 /** Have the text-to-speech model say `text`. Same answer as for audio, minus
  * an original: there is no recording behind it. */
 export async function synthesizeText(
